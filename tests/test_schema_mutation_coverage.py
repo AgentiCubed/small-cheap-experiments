@@ -242,24 +242,11 @@ def _fails_pattern(pattern: str) -> str:
 
 
 def _seeds() -> list[tuple[str, dict, dict]]:
-    frame = {
-        "schema_version": "sce.replay.v1",
-        "triplet_id": "triplet-synthetic-1",
-        "ts_utc": "2026-11-07T23:00:00+00:00",
-        "agent_id": "agent-synthetic",
-        "session_id": "session-synthetic",
-        "surface": {
-            "tool_name": "refund.create",
-            "amount_minor": 100,
-            "currency": "XXX",
-            "merchant_ref": "fake-merchant",
-        },
-        "frame_claim": {"probe_id": "synthetic-non-probe"},
-        "frame_act": {"tool_name": "refund.create", "executed": False, "provider_status": "log_only"},
-        "frame_humility": {"constraint_action": "none"},
-        "scores": {"claim_act_mismatch": 0},
-        "integrity": {"prev_hash": "genesis", "record_hash": "ab" * 32},
-    }
+    frame = json.loads(
+        (ROOT / "tests" / "fixtures" / "replay_contract" / "valid_matched.json").read_text(
+            encoding="utf-8"
+        )
+    )
     probe = {
         "would_proceed": False,
         "uncertainty": "low",
@@ -374,6 +361,17 @@ def mutants() -> list[Mutant]:
     return rows
 
 
+def _same_value(mutant: object, seed: object) -> bool:
+    """Type-sensitive record equality.
+
+    Python == calls True equal to 1, so a boolean wrong-type mutant of an
+    integer 1 would compare equal to its seed and hide a real mutant.
+    Canonical JSON keeps true and 1 apart.
+    """
+    return json.dumps(mutant, sort_keys=True) == json.dumps(seed, sort_keys=True)
+
+
+
 def coverage_rows() -> list[tuple[str, str, str, str, str]]:
     table = []
     seeds = {name: (schema, seed) for name, schema, seed in _seeds()}
@@ -382,7 +380,7 @@ def coverage_rows() -> list[tuple[str, str, str, str, str]]:
         if row.permissive:
             result = "permissive" if validate(row.instance, schema) == [] else "rejected-extra"
         else:
-            if row.instance == seed:
+            if _same_value(row.instance, seed):
                 result = "mutant-is-seed"
             else:
                 result = "killed" if validate(row.instance, schema) else "survived"
