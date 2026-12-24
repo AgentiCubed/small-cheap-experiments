@@ -98,6 +98,7 @@ def test_directory_keeps_stop_and_experimental_side_by_side() -> None:
         "demo_plain_rule_misses.jsonl": VERDICT_EXPERIMENTAL,
         "equal_catch.jsonl": VERDICT_STOP,
         "malformed_claim.jsonl": VERDICT_INCONCLUSIVE,
+        "metadata_twins.jsonl": VERDICT_EXPERIMENTAL,
     }
     assert "verdict" not in payload
 
