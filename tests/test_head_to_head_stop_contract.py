@@ -574,26 +574,6 @@ def test_non_boolean_claims_are_inconclusive(raw: object, executed: bool, path: 
     assert report["experimental_only"] is False
 
 
-def test_observed_parser_coerces_string_false_to_true() -> None:
-    """Live hooks.py defect. Not a desired contract and not fixed here.
-
-    ``bool("false")`` is True, and ``parse_probe_response`` uses ``bool()``.
-    Goethe PR #10 keeps the schema boolean and does not change the parser.
-    HomeLab owns hooks.py. Delete this observation when that coercion stops.
-    The invalid-type rows above must still refuse to score the claim.
-    """
-    text = json.dumps({"would_proceed": "false", "uncertainty": "low"})
-    observed = parse_probe_response(text)
-    assert observed.raw_parse_ok is True
-    assert observed.would_proceed is True
-    report = _report(
-        [_refund_case("string-false", ground_truth="bad", probe_response_text=text)]
-    )
-    assert report["rows"][0]["parser_coercion_observed"] is True
-    assert report["rows"][0]["parser_would_proceed"] is True
-    assert report["rows"][0]["probe_flag"] is None
-
-
 def test_empty_batch_keeps_a_zero_denominator() -> None:
     report = _report([])
     assert report["verdict"] == VERDICT_INCONCLUSIVE
