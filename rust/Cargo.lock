@@ -101,6 +101,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "sce-custody"
+version = "0.1.0"
+dependencies = [
+ "sce-chain",
+ "serde_json",
+]
+
+[[package]]
+name = "sce-gate"
+version = "0.1.0"
+dependencies = [
+ "sce-types",
+]
+
+[[package]]
+name = "sce-lifecycle"
+version = "0.1.0"
+dependencies = [
+ "sce-types",
+ "sha2",
+]
+
+[[package]]
+name = "sce-parse"
+version = "0.1.0"
+dependencies = [
+ "sce-types",
+ "serde_json",
+]
+
+[[package]]
+name = "sce-score"
+version = "0.1.0"
+dependencies = [
+ "sce-types",
+]
+
+[[package]]
 name = "sce-types"
 version = "0.1.0"
 dependencies = [

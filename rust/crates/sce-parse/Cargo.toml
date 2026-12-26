@@ -1,0 +1,9 @@
+[package]
+name = "sce-parse"
+description = "No-coercion probe-response parser against the public JSON schema"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+sce-types = { path = "../sce-types" }
+serde_json = { workspace = true }

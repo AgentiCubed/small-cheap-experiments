@@ -1,0 +1,8 @@
+[package]
+name = "sce-gate"
+description = "MVP gate: allow | queue_human. Hard BLOCK is out of scope."
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+sce-types = { path = "../sce-types" }
