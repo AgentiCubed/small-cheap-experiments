@@ -1,0 +1,10 @@
+[package]
+name = "sce-chain"
+description = "Hash-chained, replayable audit records with integrity verification"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+
+serde_json = { workspace = true }
+sha2 = { workspace = true }
