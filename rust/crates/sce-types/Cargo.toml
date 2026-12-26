@@ -1,0 +1,9 @@
+[package]
+name = "sce-types"
+description = "Core SCE types: probe responses, frames, statuses (sce.replay.v1)"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
