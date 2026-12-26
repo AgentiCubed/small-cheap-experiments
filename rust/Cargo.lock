@@ -101,6 +101,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sce-gate"
+version = "0.1.0"
+dependencies = [
+ "sce-types",
+]
+
+[[package]]
 name = "sce-types"
 version = "0.1.0"
 dependencies = [
