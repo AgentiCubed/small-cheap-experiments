@@ -1,0 +1,8 @@
+[package]
+name = "sce-score"
+description = "Claim-act mismatch scoring: score the disagreement, not the eloquence"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+sce-types = { path = "../sce-types" }

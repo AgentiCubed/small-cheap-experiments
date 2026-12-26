@@ -1,0 +1,9 @@
+[package]
+name = "sce-custody"
+description = "Case custody: distinct lifecycle events in per-case hash chains"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+sce-chain = { path = "../sce-chain" }
+serde_json = { workspace = true }

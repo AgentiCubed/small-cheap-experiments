@@ -1,0 +1,9 @@
+[package]
+name = "sce-lifecycle"
+description = "Probe-response provenance lifecycle: issuance before response, fail-closed linkage"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+sce-types = { path = "../sce-types" }
+sha2 = { workspace = true }

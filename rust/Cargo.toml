@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/sce-types", "crates/sce-chain", "crates/sce-gate"]
+members = ["crates/sce-types", "crates/sce-chain", "crates/sce-gate", "crates/sce-parse", "crates/sce-score", "crates/sce-lifecycle", "crates/sce-custody"]
 
 [workspace.package]
 version = "0.1.0"
