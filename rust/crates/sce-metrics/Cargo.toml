@@ -1,0 +1,8 @@
+[package]
+name = "sce-metrics"
+description = "Evaluation pairing/accounting and paraphrase stability"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+sce-types = { path = "../sce-types" }

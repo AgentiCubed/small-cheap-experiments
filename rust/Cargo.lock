@@ -134,10 +134,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "sce-metrics"
+version = "0.1.0"
+dependencies = [
+ "sce-types",
+]
+
+[[package]]
 name = "sce-parse"
 version = "0.1.0"
 dependencies = [
  "sce-types",
+ "serde_json",
+]
+
+[[package]]
+name = "sce-pool"
+version = "0.1.0"
+dependencies = [
  "serde_json",
 ]
 
