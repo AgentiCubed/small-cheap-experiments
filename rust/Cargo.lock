@@ -101,6 +101,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sce-cli"
+version = "0.1.0"
+dependencies = [
+ "sce-chain",
+ "sce-gate",
+ "sce-parse",
+ "serde_json",
+]
+
+[[package]]
 name = "sce-custody"
 version = "0.1.0"
 dependencies = [
