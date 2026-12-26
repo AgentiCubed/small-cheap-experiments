@@ -1,0 +1,8 @@
+[package]
+name = "sce-pool"
+description = "Dev probe pool loading with burned-id and sealed-pool guardrails"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde_json = { workspace = true }
