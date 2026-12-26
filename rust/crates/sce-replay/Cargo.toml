@@ -1,0 +1,9 @@
+[package]
+name = "sce-replay"
+description = "Plain-text replay screen for sealed FrameTriplet records"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+sce-chain = { path = "../sce-chain" }
+serde_json = { workspace = true }
