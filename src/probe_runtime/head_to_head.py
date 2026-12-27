@@ -600,6 +600,7 @@ def _run_case(case: Mapping[str, Any], allows=plain_policy_allows) -> dict[str, 
     return _row(
         case_id,
         status="ok",
+        parser_would_proceed=claim["parser_would_proceed"],
         baseline_flag=0 if rule_allows else 1,
         probe_flag=claim["probe_flag"],
         claim_verdict=claim["claim_verdict"],
