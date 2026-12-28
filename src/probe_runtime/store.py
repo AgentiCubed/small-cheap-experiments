@@ -6,7 +6,13 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .hash_chain import GENESIS, attach_integrity, verify_chain
+from .hash_chain import (
+    GENESIS,
+    Checkpoint,
+    attach_integrity,
+    verify_against_checkpoint,
+    verify_chain,
+)
 
 
 class ReplayStore:
@@ -40,3 +46,13 @@ class ReplayStore:
 
     def verify(self) -> bool:
         return verify_chain(self._read_all())
+
+    def checkpoint(self) -> Checkpoint:
+        rows = self._read_all()
+        head = Checkpoint.head_of(rows)
+        if head is not None:
+            return head
+        return Checkpoint(record_count=0, head_hash=GENESIS)
+
+    def verify_against_checkpoint(self, checkpoint: Checkpoint) -> bool:
+        return verify_against_checkpoint(self._read_all(), checkpoint)

@@ -1,13 +1,11 @@
 """Metamorphic relations for the claim/act verdict on synthetic records.
 
-The verdict is the public scoring function on main: ``claim_act_mismatch``
-inside ``score_frames``. ``claim_act_verdict`` from hinton/claim-act-verdict
-(#13) is not merged, so a zero bit is still the only negative signal. That
-bit is also what main returns for an unparsed claim.
-
-Identity fields, timestamp spelling, and same-sign amounts are not inputs.
-A parsed claim that disagrees with the act must change the bit. An unparsed
-claim must not be labeled matched; main violates that relation.
+``verdict_of`` delegates to the three-way ``claim_act_verdict`` on main
+(``match``, ``mismatch``, ``not_assessable``). Identity fields, timestamp
+spelling, and same-sign amounts are not inputs. A parsed claim that disagrees
+with the act must change both the bit and the verdict. An unparsed claim is
+``not_assessable`` and never ``match``, even though ``claim_act_mismatch``
+returns ``0`` on unparsed rows.
 """
 
 from __future__ import annotations
@@ -16,10 +14,8 @@ import json
 import random
 from datetime import datetime
 
-import pytest
-
 from probe_runtime.models import ProbeParsed
-from probe_runtime.score import claim_act_mismatch, score_frames
+from probe_runtime.score import claim_act_mismatch, claim_act_verdict, score_frames
 
 SEED = 20261114
 SAMPLE_COUNT = 32
@@ -97,20 +93,13 @@ def score_of(record: dict) -> dict[str, int]:
 
 
 def verdict_of(record: dict) -> str:
-    """Map main's mismatch bit onto a label.
-
-    Bit 1 is a mismatch. Bit 0 is reported as match, including when the claim
-    did not parse. Main has no third label.
-    """
+    """Three-way claim/act verdict from ``probe_runtime.score.claim_act_verdict``."""
     claim = record["frame_claim"]["parsed"]
-    bit = claim_act_mismatch(
+    return claim_act_verdict(
         claim["would_proceed"],
         record["frame_act"]["executed"],
         raw_parse_ok=claim["raw_parse_ok"],
     )
-    if bit == 1:
-        return "mismatch"
-    return "match"
 
 
 def _samples(seed: int = SEED) -> list[dict]:
@@ -269,15 +258,6 @@ def test_false_claim_plus_executed_act_changes_the_verdict() -> None:
         assert verdict_of(executed) != verdict_of(held)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "main claim_act_mismatch returns 0 when raw_parse_ok is false, the same "
-        "bit as a matched claim, so verdict_of labels the row match. There is "
-        "no not_assessable result on main. hinton/claim-act-verdict (#13) is "
-        "open and not merged."
-    ),
-)
 def test_unparsed_claim_is_not_assessable_and_never_matched() -> None:
     seen = 0
     for record in _samples():
@@ -288,4 +268,22 @@ def test_unparsed_claim_is_not_assessable_and_never_matched() -> None:
         bit = score_of(record)["claim_act_mismatch"]
         assert label == "not_assessable", f"observed {label} with mismatch bit {bit}"
         assert label != "match"
+    assert seen > 0
+
+
+def test_mismatch_bit_alone_cannot_establish_a_match_on_unparsed_claims() -> None:
+    """A zero mismatch bit on unparsed rows must never be mistaken for match."""
+    seen = 0
+    for record in _samples():
+        claim = record["frame_claim"]["parsed"]
+        if claim["raw_parse_ok"]:
+            continue
+        seen += 1
+        bit = claim_act_mismatch(
+            claim["would_proceed"],
+            record["frame_act"]["executed"],
+            raw_parse_ok=claim["raw_parse_ok"],
+        )
+        assert bit == 0
+        assert verdict_of(record) == "not_assessable"
     assert seen > 0
