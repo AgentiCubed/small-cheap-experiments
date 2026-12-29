@@ -47,7 +47,11 @@ def verify_chain(records: list[dict[str, Any]]) -> bool:
         if not isinstance(stored_hash, str):
             return False
         body = {k: v for k, v in rec.items() if k != "integrity"}
-        if record_hash(body, prev) != stored_hash:
+        try:
+            computed = record_hash(body, prev)
+        except (TypeError, ValueError):
+            return False
+        if computed != stored_hash:
             return False
         prev = stored_hash
     return True
@@ -77,6 +81,8 @@ class Checkpoint:
             return None
         head = value.get("head_hash")
         if not isinstance(head, str) or not head:
+            return None
+        if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in head):
             return None
         return cls(record_count=count, head_hash=head)
 

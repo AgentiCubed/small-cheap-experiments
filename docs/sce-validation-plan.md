@@ -12,15 +12,16 @@ authorized by this document.
 
 ## Seven gates (04-SCE) — instrument readiness
 
-### Gate 1 — Recorder validity: [VERIFIED for synthetic runtime; external operational custody pending]
+### Gate 1 — Recorder validity: [PARTIAL — synthetic runtime VERIFIED; external operational custody MISSING]
 - Context (agent, session, tool, argument digest, amount, currency,
   policy version, optional branch binding, optional idempotency key)
   frozen before probe selection; issuance records id, delivered-text
   digest, nonce, issuance time, expiry before any response exists.
 - Linkage fail-closed: WRONG_NONCE / WRONG_AGENT / WRONG_SESSION /
   WRONG_BRANCH / WRONG_IDEMPOTENCY_KEY / DUPLICATE_IDEMPOTENCY_KEY /
-  OUT_OF_ORDER / STALE / DUPLICATE; MATCH / MISMATCH / UNASSESSABLE
-  only; legacy path preserved and labeled PAIRING_UNASSESSABLE.
+  INVALID_TIMESTAMP / OUT_OF_ORDER / STALE / DUPLICATE; MATCH / MISMATCH
+  / UNASSESSABLE only; legacy path preserved and labeled
+  PAIRING_UNASSESSABLE.
 - [VERIFIED in SCE-04] branch binding, idempotency-key anti-replay
   across issuances, independent opportunity-log reconciliation
   (`reconcile_opportunity_log`), monotonic out-of-band checkpoint-head

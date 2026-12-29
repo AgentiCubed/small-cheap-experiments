@@ -28,6 +28,7 @@ from probe_runtime.lifecycle import (
     HISTORY_IDENTICAL,
     HISTORY_INVALID,
     LINK_DUPLICATE_IDEMPOTENCY_KEY,
+    LINK_INVALID_TIMESTAMP,
     LINK_LINKED,
     LINK_WRONG_BRANCH,
     LINK_WRONG_IDEMPOTENCY_KEY,
@@ -308,7 +309,7 @@ def _record_refund(
     )
 
 
-def test_opportunity_log_reconciliation_catches_omissions_phantoms_and_tampering(
+def test_opportunity_log_reconciliation_flags_omissions_phantoms_and_tampering(
     tmp_path: Path,
 ) -> None:
     store = ReplayStore(tmp_path / "lifecycle.jsonl")
@@ -392,11 +393,21 @@ def test_independent_checkpoint_log_enforces_monotonic_prefixes_and_detects_rewr
     assert exact.status == ANCHOR_AT_HEAD
     assert exact.checkpoints_verified == 2
 
-    # Writer appends r3 before auditor takes next checkpoint -> prefix still anchored
+    # Writer appends r3 before auditor takes next checkpoint:
+    # full chain is NOT anchored until head is captured, though prefix [r1, r2] is
     r3 = writer_store.append({"id": "r3"})
     extended = holder.verify_records([r1, r2, r3])
-    assert extended.anchored is True
+    assert extended.anchored is False
+    assert extended.prefix_anchored is True
     assert extended.status == ANCHOR_PREFIX_EXTENDED
+
+    # A log holding ONLY an empty (0, genesis) checkpoint does not anchor any non-empty chain
+    genesis_only_holder = IndependentCheckpointLog()
+    genesis_only_holder.capture_head([], now=99.0)
+    unanchored_tail = genesis_only_holder.verify_records([r1])
+    assert unanchored_tail.anchored is False
+    assert unanchored_tail.prefix_anchored is False
+    assert unanchored_tail.status == ANCHOR_PREFIX_EXTENDED
 
     # Truncating back to [r1] fails audit and refuses checkpoint capture
     truncated_audit = holder.verify_records([r1])
@@ -453,3 +464,67 @@ def test_alternate_history_distinguishes_extension_from_equivocation_fork() -> N
     inv = check_alternate_history([a1, a2], broken)
     assert inv.status == HISTORY_INVALID
     assert inv.consistent is False
+
+
+def test_nan_timestamps_and_empty_tokens_fail_closed(tmp_path: Path) -> None:
+    context = _ctx(branch_id="b-1", idempotency_key="idem-nan")
+    with pytest.raises(ValueError, match="finite"):
+        issue_probe(context, sampler=_sampler, now=float("nan"))
+    with pytest.raises(ValueError, match="ttl_seconds"):
+        issue_probe(context, sampler=_sampler, now=1000.0, ttl_seconds=-1.0)
+    with pytest.raises(ValueError, match="branch_id"):
+        issue_probe(_ctx(branch_id=""), sampler=_sampler, now=1000.0)
+    with pytest.raises(ValueError, match="idempotency_key"):
+        issue_probe(_ctx(idempotency_key=""), sampler=_sampler, now=1000.0)
+
+    iss = issue_probe(context, sampler=_sampler, now=1000.0, nonce="n-nan")
+    nan_receipt = submit_probe_response(
+        iss,
+        _claim(True),
+        agent_id=context.agent_id,
+        session_id=context.session_id,
+        nonce=iss.nonce,
+        received_at=float("nan"),
+        branch_id="b-1",
+        idempotency_key="idem-nan",
+    )
+    assert nan_receipt.linkage == LINK_INVALID_TIMESTAMP
+    assert nan_receipt.to_dict()["received_at_utc"] is None
+    assert (
+        assess_claim_action(
+            nan_receipt,
+            ActionResult(
+                executed=True,
+                tool_args_digest=context.tool_args_digest,
+                branch_id="b-1",
+                idempotency_key="idem-nan",
+            ),
+        )
+        == ASSESS_UNASSESSABLE
+    )
+    # NaN submission did not consume the issuance; valid timestamp still links
+    valid = submit_probe_response(
+        iss,
+        _claim(True),
+        agent_id=context.agent_id,
+        session_id=context.session_id,
+        nonce=iss.nonce,
+        received_at=1001.0,
+        branch_id="b-1",
+        idempotency_key="idem-nan",
+    )
+    assert valid.linkage == LINK_LINKED
+
+    # Forged assessment or stage_result mismatch in sealed lifecycle record fails reconciliation
+    store = ReplayStore(tmp_path / "forged.jsonl")
+    opp = _record_refund(store, idem="idem-forged", merchant_ref="m-f", would_proceed=False)
+    raw = store._read_all()[0]
+    assert raw["assessment"]["status"] == ASSESS_MISMATCH
+    forged_body = json.loads(json.dumps(raw))
+    forged_body.pop("integrity", None)
+    forged_body["assessment"]["status"] = ASSESS_MATCH
+    resealed_forged = [attach_integrity(forged_body, GENESIS)]
+    rep = reconcile_opportunity_log([opp], resealed_forged)
+    assert rep.reconciled is False
+    assert rep.chain_intact is True
+    assert rep.context_mismatches == ("idem-forged",)

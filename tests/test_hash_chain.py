@@ -86,12 +86,20 @@ def test_checkpoint_json_roundtrip_and_strict_no_coercion() -> None:
     assert doc["schema"] == CHECKPOINT_SCHEMA_VERSION
     assert Checkpoint.from_json(doc) == cp
 
-    # Reject missing keys, boolean counts, negative counts, wrong schema, non-dicts
+    # Reject missing keys, boolean counts, negative counts, whitespace/control chars, wrong schema, non-dicts
     assert Checkpoint.from_json({"record_count": 3}) is None
     assert Checkpoint.from_json({"record_count": True, "head_hash": "abc"}) is None
     assert Checkpoint.from_json({"record_count": -1, "head_hash": "abc"}) is None
     assert Checkpoint.from_json({"record_count": "3", "head_hash": "abc"}) is None
     assert Checkpoint.from_json({"record_count": 3, "head_hash": ""}) is None
+    assert Checkpoint.from_json({"record_count": 3, "head_hash": "   "}) is None
+    assert (
+        Checkpoint.from_json(
+            {"record_count": 3, "head_hash": "abc\nChain integrity: anchored"}
+        )
+        is None
+    )
+    assert verify_chain([{"id": "unserializable", "bad": object()}]) is False
     assert (
         Checkpoint.from_json(
             {"schema": "wrong.schema.v1", "record_count": 3, "head_hash": "abc"}

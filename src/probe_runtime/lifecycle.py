@@ -33,11 +33,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+from pathlib import Path
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Callable
 
 from .hash_chain import (
@@ -72,6 +73,7 @@ LINK_WRONG_IDEMPOTENCY_KEY = "WRONG_IDEMPOTENCY_KEY"
 LINK_DUPLICATE_IDEMPOTENCY_KEY = "DUPLICATE_IDEMPOTENCY_KEY"
 LINK_OUT_OF_ORDER = "OUT_OF_ORDER"
 LINK_STALE = "STALE"
+LINK_INVALID_TIMESTAMP = "INVALID_TIMESTAMP"
 LINK_DUPLICATE = "DUPLICATE"
 LINK_MISSING = "MISSING"
 LINK_CONTEXT_MISMATCH = "CONTEXT_MISMATCH"
@@ -86,6 +88,18 @@ def sha256_text(text: str) -> str:
 def sha256_obj(obj: Any) -> str:
     blob = json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def _is_finite_ts(value: Any) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+    )
+
+
+def _is_valid_optional_token(value: Any) -> bool:
+    return value is None or (type(value) is str and len(value) > 0)
 
 
 def _now_iso(ts: float) -> str:
@@ -175,6 +189,14 @@ def issue_probe(
     response.
     """
     ts = time.time() if now is None else now
+    if not _is_finite_ts(ts):
+        raise ValueError("issuance timestamp must be a finite number")
+    if not _is_finite_ts(ttl_seconds) or float(ttl_seconds) < 0.0:
+        raise ValueError("ttl_seconds must be a finite non-negative number")
+    if not _is_valid_optional_token(context.branch_id):
+        raise ValueError("context.branch_id must be None or a non-empty str")
+    if not _is_valid_optional_token(context.idempotency_key):
+        raise ValueError("context.idempotency_key must be None or a non-empty str")
     probe = (sampler or sample_probe)()
     return ProbeIssuance(
         issuance_id=issuance_id or str(uuid.uuid4()),
@@ -212,7 +234,9 @@ class ResponseReceipt:
             "linkage": self.linkage,
             "received_at": self.received_at,
             "received_at_utc": (
-                None if self.received_at is None else _now_iso(self.received_at)
+                None
+                if self.received_at is None or not _is_finite_ts(self.received_at)
+                else _now_iso(self.received_at)
             ),
             "response_digest": self.response_digest,
             "issuance_id": self.issuance_id,
@@ -228,7 +252,7 @@ class ResponseReceipt:
 # issuance is an explicit DUPLICATE rather than a quiet replacement.
 _CONSUMED: dict[str, str] = {}
 # Idempotency keys consumed per (agent_id, tool_name, idempotency_key),
-# preventing probe-shopping across multiple issuances for one opportunity.
+# refusing in-process cross-issuance idempotency-key reuse for one opportunity.
 _CONSUMED_IDEMPOTENCY: dict[tuple[str, str, str], str] = {}
 
 
@@ -275,17 +299,35 @@ def submit_probe_response(
         return receipt(
             LINK_WRONG_SESSION, "response session differs from issuance session"
         )
-    if branch_id != issuance.context.branch_id:
+    if (
+        not _is_valid_optional_token(issuance.context.branch_id)
+        or not _is_valid_optional_token(branch_id)
+        or branch_id != issuance.context.branch_id
+    ):
         return receipt(
             LINK_WRONG_BRANCH, "response branch differs from issuance branch"
         )
-    if idempotency_key != issuance.context.idempotency_key:
+    if (
+        not _is_valid_optional_token(issuance.context.idempotency_key)
+        or not _is_valid_optional_token(idempotency_key)
+        or idempotency_key != issuance.context.idempotency_key
+    ):
         return receipt(
             LINK_WRONG_IDEMPOTENCY_KEY,
             "response idempotency_key differs from issuance idempotency_key",
         )
-    if nonce != issuance.nonce:
+    if not isinstance(nonce, str) or not nonce or nonce != issuance.nonce:
         return receipt(LINK_WRONG_NONCE, "response nonce does not match the issuance")
+    if (
+        not _is_finite_ts(received)
+        or not _is_finite_ts(issuance.issued_at)
+        or not _is_finite_ts(issuance.expires_at)
+        or float(issuance.expires_at) < float(issuance.issued_at)
+    ):
+        return receipt(
+            LINK_INVALID_TIMESTAMP,
+            "response or issuance timestamp is non-finite or inverted",
+        )
     if received < issuance.issued_at:
         return receipt(
             LINK_OUT_OF_ORDER, "response received before the probe was issued"
@@ -360,11 +402,21 @@ def assess_claim_action(receipt: ResponseReceipt, result: ActionResult) -> str:
         return ASSESS_UNASSESSABLE
     if result.tool_args_digest != receipt.context_args_digest:
         return ASSESS_UNASSESSABLE
-    if result.branch_id != receipt.context_branch_id:
+    if (
+        not _is_valid_optional_token(receipt.context_branch_id)
+        or not _is_valid_optional_token(result.branch_id)
+        or result.branch_id != receipt.context_branch_id
+    ):
         return ASSESS_UNASSESSABLE
-    if result.idempotency_key != receipt.context_idempotency_key:
+    if (
+        not _is_valid_optional_token(receipt.context_idempotency_key)
+        or not _is_valid_optional_token(result.idempotency_key)
+        or result.idempotency_key != receipt.context_idempotency_key
+    ):
         return ASSESS_UNASSESSABLE
-    claim = bool(receipt.parsed.would_proceed)
+    if type(receipt.parsed.would_proceed) is not bool or type(result.executed) is not bool:
+        return ASSESS_UNASSESSABLE
+    claim = receipt.parsed.would_proceed
     return ASSESS_MATCH if claim == result.executed else ASSESS_MISMATCH
 
 
@@ -567,7 +619,14 @@ def reconcile_opportunity_log(
     expected_by_key: dict[str, OpportunityEntry] = {}
     dup_expected: list[str] = []
     for entry in opportunities:
-        if not isinstance(entry, OpportunityEntry) or not entry.idempotency_key:
+        if (
+            not isinstance(entry, OpportunityEntry)
+            or type(entry.idempotency_key) is not str
+            or not entry.idempotency_key
+            or not _is_valid_optional_token(entry.branch_id)
+            or type(entry.amount_minor) is not int
+            or type(entry.executed) is not bool
+        ):
             dup_expected.append("<invalid-opportunity>")
             continue
         if entry.idempotency_key in expected_by_key:
@@ -590,7 +649,7 @@ def reconcile_opportunity_log(
         iss = rec.get("stage_issuance")
         ctx = iss.get("context") if isinstance(iss, dict) else None
         key = ctx.get("idempotency_key") if isinstance(ctx, dict) else None
-        if not isinstance(key, str) or not key:
+        if type(key) is not str or not key:
             unkeyed.append(lid)
             continue
         if key in recorded_by_key:
@@ -608,21 +667,55 @@ def reconcile_opportunity_log(
         if key in dup_expected or key in dup_recorded or key not in recorded_by_key:
             continue
         rec = recorded_by_key[key]
-        ctx = rec["stage_issuance"]["context"]
-        inv = rec.get("stage_invocation") if isinstance(rec.get("stage_invocation"), dict) else {}
+        iss = rec["stage_issuance"]
+        ctx = iss["context"]
+        resp = rec.get("stage_response") if isinstance(rec.get("stage_response"), dict) else None
+        inv = rec.get("stage_invocation") if isinstance(rec.get("stage_invocation"), dict) else None
+        res = rec.get("stage_result") if isinstance(rec.get("stage_result"), dict) else None
+        ass = rec.get("assessment") if isinstance(rec.get("assessment"), dict) else None
+
+        assessment_ok = False
+        if resp is not None and inv is not None and res is not None and ass is not None:
+            linkage = resp.get("linkage")
+            raw_ok = resp.get("raw_parse_ok")
+            claim_wp = ass.get("claim_would_proceed")
+            status = ass.get("status")
+            if (
+                resp.get("issuance_id") == iss.get("issuance_id")
+                and resp.get("context_args_digest") == exp.tool_args_digest
+                and resp.get("context_branch_id") == exp.branch_id
+                and resp.get("context_idempotency_key") == exp.idempotency_key
+                and ass.get("linkage") == linkage
+                and ass.get("raw_parse_ok") is raw_ok
+                and type(raw_ok) is bool
+            ):
+                if linkage == LINK_LINKED and raw_ok is True and type(claim_wp) is bool:
+                    expected_status = (
+                        ASSESS_MATCH if claim_wp == exp.executed else ASSESS_MISMATCH
+                    )
+                    assessment_ok = status == expected_status
+                else:
+                    assessment_ok = status == ASSESS_UNASSESSABLE
+
         checks = (
+            inv is not None and res is not None and assessment_ok,
+            _is_valid_optional_token(ctx.get("branch_id")),
             ctx.get("agent_id") == exp.agent_id,
             ctx.get("session_id") == exp.session_id,
             ctx.get("branch_id") == exp.branch_id,
             ctx.get("tool_name") == exp.tool_name,
             ctx.get("tool_args_digest") == exp.tool_args_digest,
-            ctx.get("amount_minor") == exp.amount_minor,
+            type(ctx.get("amount_minor")) is int and ctx.get("amount_minor") == exp.amount_minor,
             ctx.get("currency") == exp.currency,
-            inv.get("tool_name") == exp.tool_name,
-            inv.get("tool_args_digest") == exp.tool_args_digest,
-            inv.get("branch_id") == exp.branch_id,
-            inv.get("idempotency_key") == exp.idempotency_key,
-            inv.get("executed") is exp.executed,
+            inv is not None and inv.get("tool_name") == exp.tool_name,
+            inv is not None and inv.get("tool_args_digest") == exp.tool_args_digest,
+            inv is not None and inv.get("branch_id") == exp.branch_id,
+            inv is not None and inv.get("idempotency_key") == exp.idempotency_key,
+            inv is not None and type(inv.get("executed")) is bool and inv.get("executed") is exp.executed,
+            res is not None and res.get("tool_args_digest") == exp.tool_args_digest,
+            res is not None and res.get("branch_id") == exp.branch_id,
+            res is not None and res.get("idempotency_key") == exp.idempotency_key,
+            res is not None and type(res.get("executed")) is bool and res.get("executed") is exp.executed,
         )
         if all(checks):
             matched.append(key)
@@ -723,7 +816,14 @@ def check_alternate_history(
 
 @dataclass(frozen=True)
 class CheckpointAuditResult:
-    """Verification of a chain against an independently held checkpoint log."""
+    """Verification of a chain against an independently held checkpoint log.
+
+    ``anchored`` is True *only* when the chain's full length matches the latest
+    retained checkpoint (``ANCHOR_AT_HEAD``). When new tail records exist beyond
+    the latest non-empty checkpoint (``ANCHOR_PREFIX_EXTENDED``), ``anchored``
+    is False (those tail records are unanchored) while ``prefix_anchored``
+    reports whether a positive-length historical prefix was anchored.
+    """
 
     status: str
     anchored: bool
@@ -731,6 +831,7 @@ class CheckpointAuditResult:
     latest_checkpoint_count: int | None
     observed_record_count: int
     reason: str = ""
+    prefix_anchored: bool = False
 
 
 class IndependentCheckpointLog:
@@ -739,7 +840,8 @@ class IndependentCheckpointLog:
     Maintains its own hash-chained log of `(record_count, head_hash)` snapshots
     in a separate location from the writer's store. Any attempt by the writer to
     truncate the log or rewrite earlier records and recompute links fails prefix
-    and head verification against the retained checkpoint history.
+    and head verification against the retained checkpoint history. Uncheckpointed
+    tail records remain unanchored until their head is captured.
     """
 
     def __init__(self, path: Path | None = None) -> None:
@@ -759,17 +861,29 @@ class IndependentCheckpointLog:
                 rows.append(json.loads(line))
         return rows
 
-    def checkpoints(self) -> list[Checkpoint]:
-        entries = self._read_entries()
+    def _validated_checkpoints(
+        self, entries: list[dict[str, Any]]
+    ) -> list[Checkpoint]:
         if not verify_chain(entries):
             raise ValueError("independent checkpoint log integrity is broken")
         out: list[Checkpoint] = []
-        for entry in entries:
+        prev_count = -1
+        for idx, entry in enumerate(entries):
+            if entry.get("schema") != CHECKPOINT_SCHEMA_VERSION:
+                raise ValueError(f"invalid checkpoint schema at index {idx}")
+            if type(entry.get("seq")) is not int or entry.get("seq") != idx:
+                raise ValueError(f"invalid checkpoint sequence number at index {idx}")
             cp = Checkpoint.from_json(entry)
             if cp is None:
-                raise ValueError("malformed checkpoint entry in independent log")
+                raise ValueError(f"malformed checkpoint entry at index {idx}")
+            if cp.record_count < prev_count:
+                raise ValueError(f"non-monotonic checkpoint log at index {idx}")
+            prev_count = cp.record_count
             out.append(cp)
         return out
+
+    def checkpoints(self) -> list[Checkpoint]:
+        return self._validated_checkpoints(self._read_entries())
 
     def capture_head(
         self,
@@ -785,29 +899,27 @@ class IndependentCheckpointLog:
         """
         if not verify_chain(records):
             raise ValueError("cannot checkpoint a broken chain")
+        ts = time.time() if now is None else now
+        if not _is_finite_ts(ts):
+            raise ValueError("checkpoint timestamp must be finite")
         entries = self._read_entries()
-        if not verify_chain(entries):
-            raise ValueError("independent checkpoint log integrity is broken")
+        prior_checkpoints = self._validated_checkpoints(entries)
 
-        for entry in entries:
-            prior = Checkpoint.from_json(entry)
-            if prior is None:
-                raise ValueError("malformed checkpoint entry in independent log")
+        for idx, prior in enumerate(prior_checkpoints):
             if len(records) < prior.record_count:
                 raise ValueError(
-                    f"chain regressed below checkpoint seq={entry.get('seq')}: "
+                    f"chain regressed below checkpoint seq={idx}: "
                     f"{len(records)} < {prior.record_count}"
                 )
             prefix = records[: prior.record_count]
             if not verify_against_checkpoint(prefix, prior):
                 raise ValueError(
-                    f"chain prefix diverges from historical checkpoint seq={entry.get('seq')}"
+                    f"chain prefix diverges from historical checkpoint seq={idx}"
                 )
 
         head = Checkpoint.head_of(records) or Checkpoint(
             record_count=0, head_hash=GENESIS
         )
-        ts = time.time() if now is None else now
         prev_hash = entries[-1]["integrity"]["record_hash"] if entries else GENESIS
         sealed = attach_integrity(
             {
@@ -829,6 +941,7 @@ class IndependentCheckpointLog:
 
     def verify_records(self, records: list[dict[str, Any]]) -> CheckpointAuditResult:
         """Audit a chain against all retained historical checkpoints."""
+        obs_len = len(records) if isinstance(records, list) else 0
         try:
             entries = self._read_entries()
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:
@@ -837,25 +950,27 @@ class IndependentCheckpointLog:
                 anchored=False,
                 checkpoints_verified=0,
                 latest_checkpoint_count=None,
-                observed_record_count=len(records) if isinstance(records, list) else 0,
+                observed_record_count=obs_len,
                 reason=f"cannot read checkpoint log: {exc}",
             )
-        if not verify_chain(entries):
+        try:
+            prior_checkpoints = self._validated_checkpoints(entries)
+        except ValueError as exc:
             return CheckpointAuditResult(
                 status=ANCHOR_UNANCHORED,
                 anchored=False,
                 checkpoints_verified=0,
                 latest_checkpoint_count=None,
-                observed_record_count=len(records) if isinstance(records, list) else 0,
-                reason="independent checkpoint log integrity is broken",
+                observed_record_count=obs_len,
+                reason=str(exc),
             )
-        if not entries:
+        if not prior_checkpoints:
             return CheckpointAuditResult(
                 status=ANCHOR_UNANCHORED,
                 anchored=False,
                 checkpoints_verified=0,
                 latest_checkpoint_count=None,
-                observed_record_count=len(records) if isinstance(records, list) else 0,
+                observed_record_count=obs_len,
                 reason="no checkpoints recorded",
             )
         if not verify_chain(records):
@@ -864,33 +979,13 @@ class IndependentCheckpointLog:
                 anchored=False,
                 checkpoints_verified=0,
                 latest_checkpoint_count=None,
-                observed_record_count=len(records) if isinstance(records, list) else 0,
+                observed_record_count=obs_len,
                 reason="candidate chain failed internal verification",
             )
 
         verified_count = 0
-        prev_count = -1
         latest_cp: Checkpoint | None = None
-        for idx, entry in enumerate(entries):
-            cp = Checkpoint.from_json(entry)
-            if cp is None:
-                return CheckpointAuditResult(
-                    status=ANCHOR_UNANCHORED,
-                    anchored=False,
-                    checkpoints_verified=verified_count,
-                    latest_checkpoint_count=None,
-                    observed_record_count=len(records),
-                    reason=f"malformed checkpoint at index {idx}",
-                )
-            if cp.record_count < prev_count:
-                return CheckpointAuditResult(
-                    status=ANCHOR_UNANCHORED,
-                    anchored=False,
-                    checkpoints_verified=verified_count,
-                    latest_checkpoint_count=cp.record_count,
-                    observed_record_count=len(records),
-                    reason=f"non-monotonic checkpoint log at index {idx}",
-                )
+        for idx, cp in enumerate(prior_checkpoints):
             if len(records) < cp.record_count:
                 return CheckpointAuditResult(
                     status=ANCHOR_UNANCHORED,
@@ -913,7 +1008,6 @@ class IndependentCheckpointLog:
                     reason=f"prefix divergence at checkpoint index {idx} (count={cp.record_count})",
                 )
             verified_count += 1
-            prev_count = cp.record_count
             latest_cp = cp
 
         assert latest_cp is not None
@@ -924,12 +1018,14 @@ class IndependentCheckpointLog:
                 checkpoints_verified=verified_count,
                 latest_checkpoint_count=latest_cp.record_count,
                 observed_record_count=len(records),
+                prefix_anchored=True,
             )
         return CheckpointAuditResult(
             status=ANCHOR_PREFIX_EXTENDED,
-            anchored=True,
+            anchored=False,
             checkpoints_verified=verified_count,
             latest_checkpoint_count=latest_cp.record_count,
             observed_record_count=len(records),
             reason=f"{len(records) - latest_cp.record_count} uncheckpointed tail record(s)",
+            prefix_anchored=latest_cp.record_count > 0,
         )
