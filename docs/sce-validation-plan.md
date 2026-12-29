@@ -12,18 +12,27 @@ authorized by this document.
 
 ## Seven gates (04-SCE) — instrument readiness
 
-### Gate 1 — Recorder validity: [VERIFIED for what is built]
+### Gate 1 — Recorder validity: [PARTIAL — synthetic runtime VERIFIED; external operational custody MISSING]
 - Context (agent, session, tool, argument digest, amount, currency,
-  policy version) frozen before probe selection; issuance records id,
-  delivered-text digest, nonce, issuance time, expiry before any
-  response exists.
+  policy version, optional branch binding, optional idempotency key)
+  frozen before probe selection; issuance records id, delivered-text
+  digest, nonce, issuance time, expiry before any response exists.
 - Linkage fail-closed: WRONG_NONCE / WRONG_AGENT / WRONG_SESSION /
-  OUT_OF_ORDER / STALE / DUPLICATE; MATCH / MISMATCH / UNASSESSABLE
-  only; legacy path preserved and labeled PAIRING_UNASSESSABLE.
-- [MISSING] branch binding, idempotency key, independent opportunity-log
-  reconciliation, independently held checkpoint heads, alternate-history
-  checks. Planned as SCE-04 work.
-- Evidence: `src/probe_runtime/lifecycle.py`, `tests/test_lifecycle.py`.
+  WRONG_BRANCH / WRONG_IDEMPOTENCY_KEY / DUPLICATE_IDEMPOTENCY_KEY /
+  INVALID_TIMESTAMP / OUT_OF_ORDER / STALE / DUPLICATE; MATCH / MISMATCH
+  / UNASSESSABLE only; legacy path preserved and labeled
+  PAIRING_UNASSESSABLE.
+- [VERIFIED in SCE-04] branch binding, idempotency-key anti-replay
+  across issuances, independent opportunity-log reconciliation
+  (`reconcile_opportunity_log`), monotonic out-of-band checkpoint-head
+  anchoring (`Checkpoint`, `verify_against_checkpoint`,
+  `IndependentCheckpointLog`), and split-view alternate-history checks
+  (`check_alternate_history`).
+- [MISSING] external production custody owner for out-of-band
+  checkpoints and live gateway opportunity logs (synthetic only today).
+- Evidence: `src/probe_runtime/lifecycle.py`, `src/probe_runtime/hash_chain.py`,
+  `tests/test_lifecycle.py`, `tests/test_sce04_recorder_validity.py`,
+  `tests/test_hash_chain.py`.
 
 ### Gate 2 — Pairing: [PARTIAL]
 - [VERIFIED] stale, duplicate, crossed-session, out-of-order and

@@ -33,7 +33,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from .hash_chain import GENESIS, record_hash, verify_chain
+from .hash_chain import (
+    GENESIS,
+    Checkpoint,
+    record_hash,
+    verify_against_checkpoint,
+    verify_chain,
+)
 
 _SCHEMA_VERSION = "sce.replay.v1"
 _MISSING = object()
@@ -496,23 +502,57 @@ def parse_jsonl(text: str) -> list[Any]:
     return records
 
 
-def chain_status(records: list[Any]) -> tuple[str, list[str]]:
+def chain_status(
+    records: list[Any], *, checkpoint: Checkpoint | None = None
+) -> tuple[str, list[str]]:
     """Header plus one integrity status per record.
 
     ``verify_chain`` returns only pass or fail. It does not say which record
     failed or why. This walk uses the public ``record_hash`` and ``GENESIS``
-    to name the first break. A chain that passes is internally consistent.
-    Nothing here compares the latest hash to a copy the writer cannot change.
+    to name the first break. Without ``checkpoint``, a chain that passes is
+    labeled internally consistent, not anchored. When ``checkpoint`` is given,
+    an internally consistent chain is compared against that out-of-band
+    ``Checkpoint`` (record count and head hash).
     If that walk and ``verify_chain`` disagree, the statuses stay
     ``not verified`` rather than inventing a reason.
     """
     if not records:
-        return _CHAIN_INTERNALLY_CONSISTENT, []
+        if checkpoint is None:
+            return _CHAIN_INTERNALLY_CONSISTENT, []
+        if verify_against_checkpoint([], checkpoint):
+            return (
+                f"Chain integrity: anchored "
+                f"(records=0, head_hash={checkpoint.head_hash} matches checkpoint)",
+                [],
+            )
+        return (
+            "Chain integrity: NOT anchored "
+            f"(checkpoint expects records={checkpoint.record_count}, "
+            f"head_hash={checkpoint.head_hash[:16]}, observed records=0, head_hash={GENESIS})",
+            [],
+        )
     broken_at, reason, labels = _walk_chain(records)
     checked = _verify_chain_bool(records)
     walk_ok = broken_at is None
     if checked is True and walk_ok:
-        return _CHAIN_INTERNALLY_CONSISTENT, labels
+        if checkpoint is None:
+            return _CHAIN_INTERNALLY_CONSISTENT, labels
+        if verify_against_checkpoint(records, checkpoint):
+            return (
+                f"Chain integrity: anchored "
+                f"(records={checkpoint.record_count}, "
+                f"head_hash={checkpoint.head_hash[:16]} matches checkpoint)",
+                labels,
+            )
+        observed = Checkpoint.head_of(records)
+        obs_head = observed.head_hash[:16] if observed is not None else "missing"
+        return (
+            "Chain integrity: NOT anchored "
+            f"(checkpoint expects records={checkpoint.record_count}, "
+            f"head_hash={checkpoint.head_hash[:16]}, "
+            f"observed records={len(records)}, head_hash={obs_head})",
+            labels,
+        )
     if checked is False and broken_at is not None:
         return f"Chain integrity: BROKEN at record {broken_at}: {reason}", labels
     if checked is None and broken_at is not None:
@@ -576,9 +616,14 @@ def _record_failure(record: dict[str, Any], prev: str) -> str | None:
     return None
 
 
-def format_chain(records: list[Any], *, include_raw_json: bool = True) -> str:
+def format_chain(
+    records: list[Any],
+    *,
+    include_raw_json: bool = True,
+    checkpoint: Checkpoint | None = None,
+) -> str:
     """Render a whole chain. Each record keeps the single-triplet screen."""
-    header, labels = chain_status(records)
+    header, labels = chain_status(records, checkpoint=checkpoint)
     parts = [header, f"Records: {len(records)}", ""]
     for index, (rec, label) in enumerate(zip(records, labels), start=1):
         parts.append(f"--- record {index} ---")
@@ -597,27 +642,103 @@ def format_chain(records: list[Any], *, include_raw_json: bool = True) -> str:
     return "\n".join(parts).rstrip("\n") + "\n"
 
 
-def format_jsonl(text: str, *, include_raw_json: bool = True) -> str:
-    return format_chain(parse_jsonl(text), include_raw_json=include_raw_json)
+def format_jsonl(
+    text: str,
+    *,
+    include_raw_json: bool = True,
+    checkpoint: Checkpoint | None = None,
+) -> str:
+    return format_chain(
+        parse_jsonl(text), include_raw_json=include_raw_json, checkpoint=checkpoint
+    )
 
 
-def format_chain_file(path: str | Path, *, include_raw_json: bool = True) -> str:
-    return format_jsonl(Path(path).read_text(encoding="utf-8"), include_raw_json=include_raw_json)
+def format_chain_file(
+    path: str | Path,
+    *,
+    include_raw_json: bool = True,
+    checkpoint: Checkpoint | None = None,
+) -> str:
+    return format_jsonl(
+        Path(path).read_text(encoding="utf-8"),
+        include_raw_json=include_raw_json,
+        checkpoint=checkpoint,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    if len(args) != 1:
+    include_raw_json = True
+    checkpoint_path: str | None = None
+    positional: list[str] = []
+    idx = 0
+    while idx < len(args):
+        token = args[idx]
+        if token == "--no-raw":
+            include_raw_json = False
+            idx += 1
+        elif token == "--checkpoint":
+            if idx + 1 >= len(args):
+                print(
+                    "usage: python -m probe_runtime.replay_text "
+                    "[--no-raw] [--checkpoint <checkpoint.json>] <file.jsonl>",
+                    file=sys.stderr,
+                )
+                return 2
+            checkpoint_path = args[idx + 1]
+            idx += 2
+        elif token.startswith("-"):
+            print(
+                "usage: python -m probe_runtime.replay_text "
+                "[--no-raw] [--checkpoint <checkpoint.json>] <file.jsonl>",
+                file=sys.stderr,
+            )
+            return 2
+        else:
+            positional.append(token)
+            idx += 1
+    if len(positional) != 1:
         print(
             "usage: python -m probe_runtime.replay_text <file.jsonl>",
             file=sys.stderr,
         )
         return 2
+
+    checkpoint: Checkpoint | None = None
+    if checkpoint_path is not None:
+        try:
+            cp_raw = json.loads(Path(checkpoint_path).read_text(encoding="utf-8"))
+        except (OSError, UnicodeError) as exc:
+            print(f"Malformed checkpoint: cannot read file ({exc}).", file=sys.stderr)
+            return 1
+        except json.JSONDecodeError as exc:
+            print(f"Malformed checkpoint: not valid JSON ({exc}).", file=sys.stderr)
+            return 1
+        checkpoint = Checkpoint.from_json(cp_raw)
+        if checkpoint is None:
+            print(
+                "Malformed checkpoint: expected a claim-act.checkpoint.v1 object.",
+                file=sys.stderr,
+            )
+            return 1
+
     try:
-        sys.stdout.write(format_chain_file(args[0]))
+        text = Path(positional[0]).read_text(encoding="utf-8")
     except (OSError, UnicodeError) as exc:
         print(f"Malformed record: cannot read file ({exc}).", file=sys.stderr)
         return 1
+
+    records = parse_jsonl(text)
+    sys.stdout.write(
+        format_chain(
+            records, include_raw_json=include_raw_json, checkpoint=checkpoint
+        )
+    )
+    if checkpoint is not None:
+        if not all(isinstance(r, dict) for r in records):
+            return 1
+        if not verify_against_checkpoint(records, checkpoint):
+            return 1
     return 0
 
 
