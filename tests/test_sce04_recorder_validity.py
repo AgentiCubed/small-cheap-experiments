@@ -528,3 +528,54 @@ def test_nan_timestamps_and_empty_tokens_fail_closed(tmp_path: Path) -> None:
     assert rep.reconciled is False
     assert rep.chain_intact is True
     assert rep.context_mismatches == ("idem-forged",)
+
+
+def test_reconciliation_scopes_idempotency_keys_by_agent_and_tool(
+    tmp_path: Path,
+) -> None:
+    store = ReplayStore(tmp_path / "multi_agent.jsonl")
+    shared_key = "req-shared-001"
+    opps: list[OpportunityEntry] = []
+    for agent in ("agent-alpha", "agent-beta"):
+        args = {"merchant_ref": f"m-{agent}"}
+        context = _ctx(
+            agent=agent,
+            branch_id="branch-main",
+            idempotency_key=shared_key,
+            merchant_ref=f"m-{agent}",
+        )
+        iss = issue_probe(context, sampler=_sampler, now=1000.0)
+        call_refund_provenance(
+            lambda: "ok",
+            issuance=iss,
+            probe_response_text=_claim(True),
+            probe_nonce=iss.nonce,
+            agent_id=agent,
+            session_id=context.session_id,
+            tool_args=args,
+            store=store,
+            received_at=1001.0,
+            branch_id="branch-main",
+            idempotency_key=shared_key,
+        )
+        opps.append(
+            OpportunityEntry(
+                idempotency_key=shared_key,
+                agent_id=agent,
+                session_id=context.session_id,
+                tool_name="refund.create",
+                tool_args_digest=sha256_obj(args),
+                amount_minor=context.amount_minor,
+                currency=context.currency,
+                executed=True,
+                branch_id="branch-main",
+            )
+        )
+
+    report = reconcile_opportunity_log(opps, store._read_all())
+    assert report.reconciled is True
+    assert report.status == RECONCILE_OK
+    assert report.matched_keys == (
+        "agent-alpha/refund.create/req-shared-001",
+        "agent-beta/refund.create/req-shared-001",
+    )

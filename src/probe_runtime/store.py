@@ -49,10 +49,14 @@ class ReplayStore:
 
     def checkpoint(self) -> Checkpoint:
         rows = self._read_all()
+        if not rows:
+            return Checkpoint(record_count=0, head_hash=GENESIS)
+        if not verify_chain(rows):
+            raise ValueError("cannot checkpoint an unverified or broken store")
         head = Checkpoint.head_of(rows)
-        if head is not None:
-            return head
-        return Checkpoint(record_count=0, head_hash=GENESIS)
+        if head is None:
+            raise ValueError("cannot extract head checkpoint from non-empty store")
+        return head
 
     def verify_against_checkpoint(self, checkpoint: Checkpoint) -> bool:
         return verify_against_checkpoint(self._read_all(), checkpoint)

@@ -616,27 +616,33 @@ def reconcile_opportunity_log(
     """
     chain_intact = verify_chain(lifecycle_records)
 
-    expected_by_key: dict[str, OpportunityEntry] = {}
-    dup_expected: list[str] = []
+    expected_by_scope: dict[tuple[str, str, str], OpportunityEntry] = {}
+    dup_expected_scopes: list[tuple[str, str, str]] = []
+    invalid_expected = 0
     for entry in opportunities:
         if (
             not isinstance(entry, OpportunityEntry)
+            or type(entry.agent_id) is not str
+            or not entry.agent_id
+            or type(entry.tool_name) is not str
+            or not entry.tool_name
             or type(entry.idempotency_key) is not str
             or not entry.idempotency_key
             or not _is_valid_optional_token(entry.branch_id)
             or type(entry.amount_minor) is not int
             or type(entry.executed) is not bool
         ):
-            dup_expected.append("<invalid-opportunity>")
+            invalid_expected += 1
             continue
-        if entry.idempotency_key in expected_by_key:
-            if entry.idempotency_key not in dup_expected:
-                dup_expected.append(entry.idempotency_key)
+        scope = (entry.agent_id, entry.tool_name, entry.idempotency_key)
+        if scope in expected_by_scope:
+            if scope not in dup_expected_scopes:
+                dup_expected_scopes.append(scope)
         else:
-            expected_by_key[entry.idempotency_key] = entry
+            expected_by_scope[scope] = entry
 
-    recorded_by_key: dict[str, dict[str, Any]] = {}
-    dup_recorded: list[str] = []
+    recorded_by_scope: dict[tuple[str, str, str], dict[str, Any]] = {}
+    dup_recorded_scopes: list[tuple[str, str, str]] = []
     unkeyed: list[str] = []
     for idx, rec in enumerate(lifecycle_records):
         if not isinstance(rec, dict):
@@ -648,25 +654,55 @@ def reconcile_opportunity_log(
             continue
         iss = rec.get("stage_issuance")
         ctx = iss.get("context") if isinstance(iss, dict) else None
+        agent = ctx.get("agent_id") if isinstance(ctx, dict) else None
+        tool = ctx.get("tool_name") if isinstance(ctx, dict) else None
         key = ctx.get("idempotency_key") if isinstance(ctx, dict) else None
-        if type(key) is not str or not key:
+        if (
+            type(agent) is not str
+            or not agent
+            or type(tool) is not str
+            or not tool
+            or type(key) is not str
+            or not key
+        ):
             unkeyed.append(lid)
             continue
-        if key in recorded_by_key:
-            if key not in dup_recorded:
-                dup_recorded.append(key)
+        scope = (agent, tool, key)
+        if scope in recorded_by_scope:
+            if scope not in dup_recorded_scopes:
+                dup_recorded_scopes.append(scope)
         else:
-            recorded_by_key[key] = rec
+            recorded_by_scope[scope] = rec
 
-    unrecorded = [k for k in expected_by_key if k not in recorded_by_key]
-    phantom = [k for k in recorded_by_key if k not in expected_by_key]
+    all_scopes = set(expected_by_scope) | set(recorded_by_scope)
+    key_scope_counts: dict[str, int] = {}
+    for _a, _t, k in all_scopes:
+        key_scope_counts[k] = key_scope_counts.get(k, 0) + 1
+
+    def _fmt_scope(scope: tuple[str, str, str]) -> str:
+        agent, tool, key = scope
+        if key_scope_counts.get(key, 0) > 1:
+            return f"{agent}/{tool}/{key}"
+        return key
+
+    dup_expected = ["<invalid-opportunity>"] * invalid_expected + [
+        _fmt_scope(s) for s in dup_expected_scopes
+    ]
+    dup_recorded = [_fmt_scope(s) for s in dup_recorded_scopes]
+    unrecorded = [_fmt_scope(s) for s in expected_by_scope if s not in recorded_by_scope]
+    phantom = [_fmt_scope(s) for s in recorded_by_scope if s not in expected_by_scope]
 
     matched: list[str] = []
     mismatches: list[str] = []
-    for key, exp in expected_by_key.items():
-        if key in dup_expected or key in dup_recorded or key not in recorded_by_key:
+    for scope, exp in expected_by_scope.items():
+        if (
+            scope in dup_expected_scopes
+            or scope in dup_recorded_scopes
+            or scope not in recorded_by_scope
+        ):
             continue
-        rec = recorded_by_key[key]
+        label = _fmt_scope(scope)
+        rec = recorded_by_scope[scope]
         iss = rec["stage_issuance"]
         ctx = iss["context"]
         resp = rec.get("stage_response") if isinstance(rec.get("stage_response"), dict) else None
@@ -718,9 +754,9 @@ def reconcile_opportunity_log(
             res is not None and type(res.get("executed")) is bool and res.get("executed") is exp.executed,
         )
         if all(checks):
-            matched.append(key)
+            matched.append(label)
         else:
-            mismatches.append(key)
+            mismatches.append(label)
 
     ok = (
         chain_intact

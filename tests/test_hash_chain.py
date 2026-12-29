@@ -129,6 +129,17 @@ def test_empty_chain_anchoring_and_replay_store_checkpoint(tmp_path: Path) -> No
     assert store.verify_against_checkpoint(cp2) is True
     assert store.verify_against_checkpoint(empty_cp) is False
 
+    # Malformed or broken non-empty store must raise, never fall back to (0, genesis)
+    corrupt_path = tmp_path / "corrupt.jsonl"
+    corrupt_path.write_text('{"id":"existing-record","integrity":{}}\n', encoding="utf-8")
+    corrupt_store = ReplayStore(corrupt_path)
+    try:
+        corrupt_store.checkpoint()
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("expected ValueError on malformed non-empty store")
+
 
 def test_hash_chain_and_replay_text_anchor_cli(tmp_path: Path, capsys) -> None:
     chain_path = tmp_path / "chain.jsonl"
